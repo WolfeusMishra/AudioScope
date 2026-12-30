@@ -147,6 +147,7 @@ const copy = element('copy');
 const save = element('save');
 const clear = element('clear');
 let session = null;
+let timeout;
 let committed = '';
 const errors = {
   'not-allowed': 'Allow microphone access in your browser and system settings, then try again.',
@@ -167,6 +168,7 @@ function refresh() {
 }
 function finish(recognition, message) {
   if (session !== recognition) return;
+  clearTimeout(timeout);
   session = null;
   text.value = committed;
   status(message ? 'Stopped' : 'Ready');
@@ -183,6 +185,7 @@ listen.onclick = () => {
   recognition.interimResults = true;
   recognition.onstart = () => {
     if (session !== recognition || stop.disabled) return;
+    clearTimeout(timeout);
     status('Listening', true);
     detail.textContent = 'Speak now. Select Stop to finish.';
   };
@@ -211,6 +214,10 @@ listen.onclick = () => {
   status('Starting microphone');
   detail.textContent = 'Allow microphone access if prompted.';
   refresh();
+  timeout = setTimeout(() => {
+    finish(recognition, 'Microphone startup timed out. Check browser permissions and try again.');
+    recognition.abort();
+  }, 20000);
   try {
     recognition.start();
   } catch {
@@ -222,6 +229,12 @@ stop.onclick = () => {
   stop.disabled = true;
   status('Finishing');
   detail.textContent = 'Waiting for the final words…';
+  clearTimeout(timeout);
+  const recognition = session;
+  timeout = setTimeout(() => {
+    finish(recognition, 'Recognition timed out. Finalized words were kept.');
+    recognition.abort();
+  }, 8000);
   session.stop();
 };
 text.oninput = refresh;
