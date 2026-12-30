@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AudioScope · Speech recognition</title>
+<style>
+:root {
+  color-scheme: dark;
+  --signal: #69e4d1;
+  --line: #293139;
+  --muted: #a6b1bc;
+  font: 16px/1.5 system-ui, sans-serif;
+  color: #f0f4f7;
+  background: #0a0e12;
+}
+* { box-sizing: border-box }
+body { margin: 0 auto; max-width: 1000px; padding: 0 clamp(18px,5vw,54px) 40px }
+header, .row, footer { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+header { padding: 26px 0; border-bottom: 1px solid var(--line) }
+strong { font-size: 22px; letter-spacing: -.9px }
+a { margin-left: auto; color: var(--muted); text-decoration: none; font-size: 14px }
+a:hover { color: white }
+.mark { display: flex; gap: 3px; align-items: center; height: 28px }
+.mark i { width: 4px; background: var(--signal); border-radius: 5px; height: 33% }
+.mark i:nth-child(2), .mark i:nth-child(4) { height: 68% }
+.mark i:nth-child(3) { height: 100% }
+h1 { font-size: clamp(30px,5vw,46px); letter-spacing: -.045em; font-weight: 550; margin: 36px 0 22px }
+.panel { border: 1px solid var(--line); background: #11171d; border-radius: 18px; overflow: hidden }
+.scope { position: relative; background: #0d1217; border-bottom: 1px solid var(--line) }
+canvas { width: 100%; height: 152px; display: block }
+#state { position: absolute; top: 16px; left: 22px; color: var(--signal); font: 13px ui-monospace,monospace }
+#state::before { content: '●'; margin-right: 8px }
+.controls { padding: clamp(16px,3vw,26px) }
+label { display: grid; gap: 7px; font-size: 14px; color: var(--muted); flex: 1 1 150px }
+select, button, textarea { font: inherit; color: inherit; border: 1px solid #39434d; border-radius: 10px; background: #192129; padding: 10px 14px; min-width: 0 }
+button, select, input { cursor: pointer }
+button { font-size: 15px; font-weight: 550; min-height: 46px }
+button:hover:enabled { filter: brightness(1.18) }
+button:disabled { opacity: .45; cursor: default }
+.primary { background: var(--signal); color: #091016; border-color: transparent; min-width: 132px }
+textarea { display: block; width: 100%; background: #0b1015; font-size: 18px; line-height: 1.6; padding: 16px; min-height: 168px; resize: vertical; margin: 8px 0 18px }
+input { width: 100%; accent-color: var(--signal); height: 27px; margin: 0 }
+footer, #detail { font-size: 14px; color: var(--muted); margin-top: 18px }
+#detail { margin: 10px 0 0; overflow-wrap: anywhere }
+.settings { margin: 0 0 22px; gap: 20px }
+.actions { align-items: end }
+output { color: var(--signal); font: 13px ui-monospace,monospace; margin-left: auto }
+@media(max-width:560px) {
+  header { padding: 18px 0 }
+  h1 { margin: 24px 0 16px }
+  canvas { height: 118px }
+  .actions button { flex-grow: 1 }
+  output { width: 100% }
+}
+</style>
+</head>
+<body>
+<header>
+  <span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+  <strong>AudioScope</strong>
+  <a href="https://github.com/WolfeusMishra/AudioScope">GitHub ↗</a>
+</header>
+<main>
+<h1>Speech recognition</h1>
+<section class="panel">
+  <div class="scope">
+    <canvas aria-hidden="true"></canvas>
+    <span id="state" role="status">Ready</span>
+  </div>
+  <div class="controls">
+    <div class="row settings actions">
+      <label>Recognition language
+        <select id="language">
+          <option value="en-IN">English · India</option>
+          <option value="en-US">English · US</option>
+          <option value="en-GB">English · UK</option>
+          <option value="hi-IN">Hindi</option>
+          <option value="mr-IN">Marathi</option>
+          <option value="es-ES">Spanish</option>
+          <option value="fr-FR">French</option>
+          <option value="de-DE">German</option>
+          <option value="ja-JP">Japanese</option>
+        </select>
+      </label>
+      <button class="primary" id="listen">Start listening</button>
+      <button id="stop" disabled>Stop</button>
+    </div>
+    <label for="text">Transcript</label>
+    <textarea id="text" dir="auto" placeholder="Start listening and speak into your microphone."></textarea>
+    <div class="row actions">
+      <button id="copy" disabled>Copy</button>
+      <button id="save" disabled>Save .txt</button>
+      <button id="clear" disabled>Clear</button>
+      <output id="count"></output>
+    </div>
+    <p id="detail" role="status"></p>
+  </div>
+</section>
+<footer>Your browser may send microphone audio to its speech service. AudioScope keeps the transcript in this tab until you clear it or leave.</footer>
+</main>
+<script type="module">
+const element = id => document.getElementById(id);
+const text = element('text');
+const state = element('state');
+const detail = element('detail');
+const canvas = document.querySelector('canvas');
+const context = canvas.getContext('2d');
+const color = getComputedStyle(canvas).getPropertyValue('--signal');
+let active = false;
+let frame;
+function draw(time = 0) {
+  const width = canvas.clientWidth;
+  const height = canvas.clientHeight;
+  const scale = window.devicePixelRatio || 1;
+  if (canvas.width !== Math.round(width * scale) || canvas.height !== Math.round(height * scale)) {
+    canvas.width = Math.round(width * scale);
+    canvas.height = Math.round(height * scale);
+  }
+  context.setTransform(scale, 0, 0, scale, 0, 0);
+  context.clearRect(0, 0, width, height);
+  context.fillStyle = color;
+  for (let x = 12; x < width - 10; x += 5) {
+    const position = x / width;
+    const phase = position * 27 + (active ? time / 200 : 0);
+    const envelope = Math.sin(Math.PI * position);
+    const amplitude = (0.55 + 0.45 * Math.cos(phase)) * Math.abs(Math.sin(phase * 3.6));
+    const bar = 3 + envelope * amplitude * height * (active ? 0.55 : 0.32);
+    context.globalAlpha = 0.4 + envelope * 0.6;
+    context.fillRect(x, height * 0.58 - bar / 2, 2, bar);
+  }
+  if (active) frame = requestAnimationFrame(draw);
+}
+function status(label, moving = false) {
+  state.textContent = label;
+  active = moving;
+  cancelAnimationFrame(frame);
+  draw();
+}
+window.addEventListener('resize', () => status(state.textContent, active));
+status('Ready');
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+const language = element('language');
+const listen = element('listen');
+const stop = element('stop');
+const copy = element('copy');
+const save = element('save');
+const clear = element('clear');
+let session = null;
+let committed = '';
+const errors = {
+  'not-allowed': 'Allow microphone access in your browser and system settings, then try again.',
+  'service-not-allowed': 'The browser blocked its speech service. Check your browser settings.',
+  'audio-capture': 'Check your microphone connection and input settings.',
+  'no-speech': 'No speech detected. Try again and speak closer to the microphone.',
+  'network': 'The speech service could not connect. Check your internet connection.',
+  'language-not-supported': 'Try a different recognition language.'
+};
+
+function refresh() {
+  const count = text.value.trim().split(/\s+/u).filter(Boolean).length;
+  element('count').textContent = count + (count === 1 ? ' word' : ' words');
+  listen.disabled = !Recognition || !!session;
+  language.disabled = text.readOnly = !!session;
+  stop.disabled = !session;
+  copy.disabled = save.disabled = clear.disabled = !!session || !text.value.trim();
+}
+function finish(recognition, message) {
+  if (session !== recognition) return;
+  session = null;
+  text.value = committed;
+  status(message ? 'Stopped' : 'Ready');
+  detail.textContent = message || (text.value ? 'Transcript ready to edit.' : 'No speech captured.');
+  refresh();
+}
+listen.onclick = () => {
+  if (session || !Recognition) return;
+  const recognition = new Recognition();
+  session = recognition;
+  committed = text.value;
+  recognition.lang = language.value;
+  recognition.continuous = true;
+  recognition.interimResults = true;
+  recognition.onstart = () => {
+    if (session !== recognition || stop.disabled) return;
+    status('Listening', true);
+    detail.textContent = 'Speak now. Select Stop to finish.';
+  };
+  recognition.onresult = event => {
+    if (session !== recognition) return;
+    let interim = '';
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const result = event.results[i];
+      const phrase = result[0].transcript.trim();
+      if (!phrase) continue;
+      if (result.isFinal) {
+        committed = [committed.trimEnd(), phrase].filter(Boolean).join(' ');
+        text.dispatchEvent(new CustomEvent('audioscope:transcript', {
+          bubbles: true, detail: { phrase, language: recognition.lang }
+        }));
+      } else {
+        interim += ' ' + phrase;
+      }
+    }
+    text.value = (committed + interim).trimStart();
+    text.scrollTop = text.scrollHeight;
+    element('count').textContent = interim ? 'Transcribing…' : 'Listening…';
+  };
+  recognition.onerror = event => finish(recognition, errors[event.error] || 'Recognition stopped. Try again.');
+  recognition.onend = () => finish(recognition);
+  status('Starting microphone');
+  detail.textContent = 'Allow microphone access if prompted.';
+  refresh();
+  try {
+    recognition.start();
+  } catch {
+    finish(recognition, 'Could not start recognition. Check microphone permissions and retry.');
+  }
+};
+stop.onclick = () => {
+  if (!session) return;
+  stop.disabled = true;
+  status('Finishing');
+  detail.textContent = 'Waiting for the final words…';
+  session.stop();
+};
+text.oninput = refresh;
+clear.onclick = () => {
+  text.value = committed = '';
+  detail.textContent = '';
+  refresh();
+};
+copy.onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(text.value);
+    detail.textContent = 'Transcript copied.';
+  } catch {
+    text.select();
+    detail.textContent = 'Copy the selected transcript using your keyboard.';
+  }
+};
+save.onclick = () => {
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([text.value], { type: 'text/plain;charset=utf-8' }));
+  link.download = 'AudioScope.txt';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+};
+window.addEventListener('pagehide', () => session?.abort());
+if (!Recognition) {
+  status('Recognition unavailable');
+  detail.textContent = 'Open this page in a browser with speech recognition, such as Chrome or Safari.';
+}
+refresh();
+</script>
+</body>
+</html>
