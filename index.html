@@ -148,13 +148,16 @@ const save = element('save');
 const clear = element('clear');
 let session = null;
 let timeout;
+let retryTimer;
+let retries = 0;
+const maxRetries = 3;
 let committed = '';
 const errors = {
   'not-allowed': 'Allow microphone access in your browser and system settings, then try again.',
   'service-not-allowed': 'The browser blocked its speech service. Check your browser settings.',
   'audio-capture': 'Check your microphone connection and input settings.',
   'no-speech': 'No speech detected. Try again and speak closer to the microphone.',
-  'network': 'The speech service could not connect. Check your internet connection.',
+  'network': 'The browser could not reach its speech service. Try opening AudioScope in Chrome or Safari directly.',
   'language-not-supported': 'Try a different recognition language.'
 };
 
@@ -169,17 +172,19 @@ function refresh() {
 function finish(recognition, message) {
   if (session !== recognition) return;
   clearTimeout(timeout);
+  clearTimeout(retryTimer);
+  retryTimer = null;
   session = null;
   text.value = committed;
   status(message ? 'Stopped' : 'Ready');
   detail.textContent = message || (text.value ? 'Transcript ready to edit.' : 'No speech captured.');
   refresh();
 }
-listen.onclick = () => {
-  if (session || !Recognition) return;
+function startRecognition() {
   const recognition = new Recognition();
   session = recognition;
-  committed = text.value;
+  retryTimer = null;
+  let failure;
   recognition.lang = language.value;
   recognition.continuous = true;
   recognition.interimResults = true;
@@ -197,6 +202,7 @@ listen.onclick = () => {
       const phrase = result[0].transcript.trim();
       if (!phrase) continue;
       if (result.isFinal) {
+        retries = 0;
         committed = [committed.trimEnd(), phrase].filter(Boolean).join(' ');
         text.dispatchEvent(new CustomEvent('audioscope:transcript', {
           bubbles: true, detail: { phrase, language: recognition.lang }
@@ -209,10 +215,33 @@ listen.onclick = () => {
     text.scrollTop = text.scrollHeight;
     element('count').textContent = interim ? 'Transcribing…' : 'Listening…';
   };
-  recognition.onerror = event => finish(recognition, errors[event.error] || 'Recognition stopped. Try again.');
-  recognition.onend = () => finish(recognition);
-  status('Starting microphone');
-  detail.textContent = 'Allow microphone access if prompted.';
+  recognition.onerror = event => {
+    if (session !== recognition || retryTimer) return;
+    failure = event.error;
+    if (failure !== 'network' && failure !== 'no-speech') {
+      finish(recognition, errors[failure] || 'Recognition stopped. Try again.');
+    }
+  };
+  recognition.onend = () => {
+    if (session !== recognition || retryTimer) return;
+    if (stop.disabled) {
+      finish(recognition, errors[failure]);
+      return;
+    }
+    clearTimeout(timeout);
+    text.value = committed;
+    const reason = errors[failure] || 'The browser ended the listening session.';
+    if (retries >= maxRetries) {
+      finish(recognition, reason + ' Stopped after three retries.');
+      return;
+    }
+    retries++;
+    status('Reconnecting');
+    detail.textContent = reason + ' Retrying (' + retries + ' of ' + maxRetries + ')…';
+    retryTimer = setTimeout(startRecognition, retries * 1000);
+  };
+  status(retries ? 'Reconnecting' : 'Starting microphone');
+  if (!retries) detail.textContent = 'Allow microphone access if prompted.';
   refresh();
   timeout = setTimeout(() => {
     finish(recognition, 'Microphone startup timed out. Check browser permissions and try again.');
@@ -223,9 +252,19 @@ listen.onclick = () => {
   } catch {
     finish(recognition, 'Could not start recognition. Check microphone permissions and retry.');
   }
+}
+listen.onclick = () => {
+  if (session || !Recognition) return;
+  retries = 0;
+  committed = text.value;
+  startRecognition();
 };
 stop.onclick = () => {
   if (!session) return;
+  if (retryTimer) {
+    finish(session);
+    return;
+  }
   stop.disabled = true;
   status('Finishing');
   detail.textContent = 'Waiting for the final words…';
@@ -259,7 +298,12 @@ save.onclick = () => {
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 10000);
 };
-window.addEventListener('pagehide', () => session?.abort());
+window.addEventListener('pagehide', () => {
+  if (!session) return;
+  const recognition = session;
+  finish(recognition);
+  recognition.abort();
+});
 if (!Recognition) {
   status('Recognition unavailable');
   detail.textContent = 'Open this page in a browser with speech recognition, such as Chrome or Safari.';
